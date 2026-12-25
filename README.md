@@ -6,8 +6,8 @@ with a u-blox M10 (SAM-M10Q). It stands apart from XIAO-C6-GPS-IMU, which stays 
 Compared with that firmware: vertical speed (for road slope) and UTC time in every line, starts in the fast mode,
 remembers the mode, updates over Wi-Fi, and doesn't use the IMU.
 
-**Runs on the board (1.0.2):** the GPS is found, streams at 18 Hz and 10 Hz, and the mode survives a restart, all checked over USB.
-Not yet checked: a phone connecting over Wi-Fi, an update over Wi-Fi, a drive.
+**Runs on the board (1.1.0):** the GPS is found, the mode survives a restart, and a phone connects over Wi-Fi.
+Not yet checked: 1.1.0 with a satellite fix (going from searching to full rate), an update over Wi-Fi, a drive.
 
 ## Wiring
 
@@ -41,8 +41,17 @@ The same on USB (921600 baud) and Wi-Fi:
 
 `fix` is 0 when the receiver doesn't trust its own solution; `utc_ms` is 0 until it knows the time. Lines that start with `#` are status.
 
+Without a fix the receiver runs at 2 Hz, which leaves it time to search; it goes to full rate after 2 s of steady fix.
+Meanwhile this line says what it hears (`*` = used; 35 to 50 dB-Hz is good, under 25 is too weak):
+
+    # sky seen=4 used=0 top=G13:21,G12:18,G11:16,G18:15 noise=83 agc=5022 jam=8 ant=2
+
+The receiver's limits are 18 Hz with one satellite system, 10 Hz with GPS and Galileo and 5 Hz with all four
+(SAM-M10Q data sheet). `hacc` is the receiver's own estimate: it doesn't know about reflections, so beside
+buildings or indoors the position can wander by many times that. The app holds the map position while the speed is zero.
+
 | Command | |
 |---|---|
 | `F` | Fast: GPS satellites only, 18 Hz (default) |
-| `N` | All satellite systems, 10 Hz |
+| `N` | GPS and Galileo, 10 Hz |
 | `h` | Print the column names and settings |

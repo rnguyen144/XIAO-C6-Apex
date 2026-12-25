@@ -17,7 +17,7 @@
 // Lower than the 20 dBm default because the
 // GPS antenna is a few centimetres from this radio.
 #ifndef APEX_TX_POWER
-#define APEX_TX_POWER WIFI_POWER_15dBm
+#define APEX_TX_POWER WIFI_POWER_11dBm
 #endif
 
 namespace WifiHost {

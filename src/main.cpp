@@ -20,22 +20,28 @@
 
 static const uint8_t  PIN_SDA = 22, PIN_SCL = 23;
 static const uint8_t  GPS_ADDR = 0x42;
-// Fast: GPS satellites only, 18 Hz (the M10's limit for one system). Normal: all systems, 10 Hz.
+// The receiver's limits (SAM-M10Q data sheet, table 1 and 2): one system 18 Hz, GPS + Galileo 10 Hz,
+// all four only 5 Hz. Asked for more it falls behind and drops messages.
+// Fast: GPS only, 18 Hz. Normal: GPS + Galileo, 10 Hz.
 static const uint8_t  HZ_FAST = 18, HZ_NORMAL = 10;
+// Without a fix the search takes all the receiver's time, and at full rate it can't even report what it
+// hears. So it searches slowly and goes to full rate once it has a steady fix.
+static const uint8_t  HZ_SEARCH = 2;
+static const uint32_t STEADY_MS = 2000, LOST_MS = 30000;
 static const uint16_t WAIT_MS = 300;
 static const uint32_t RETRY_MS = 5000, SILENCE_MS = 5000;
 
 static const uint32_t GNSS_KEYS[] = {UBLOX_CFG_SIGNAL_GAL_ENA, UBLOX_CFG_SIGNAL_BDS_ENA,
                                      UBLOX_CFG_SIGNAL_GLO_ENA, UBLOX_CFG_SIGNAL_QZSS_ENA};
-static uint8_t gnssDefault[4] = {1, 1, 0, 1};
+static const uint8_t GNSS_NORMAL[4] = {1, 0, 0, 1}, GNSS_FAST[4] = {0, 0, 0, 0};
 
 static SFE_UBLOX_GNSS gnss;
 static Preferences prefs;
 static WebServer web(80);
-static bool wifiOk = false, gpsOk = false, fast = true, knowDefaults = false;
+static bool wifiOk = false, gpsOk = false, fast = true, searching = false;
 static uint8_t rateHz = HZ_FAST;
 static uint16_t i2cKhz = 100;
-static uint32_t lastTryMs = 0, lastPvtMs = 0, statMs = 0, statGps = 0, statLoopUs = 0;
+static uint32_t lastTryMs = 0, lastPvtMs = 0, fixMs = 0, noFixMs = 0, statMs = 0, statGps = 0, statLoopUs = 0;
 static char line[240];
 
 static void emit(const char *s) {
@@ -47,25 +53,33 @@ static void emit(const char *s) {
 
 static void printHeader() {
   emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms\n");
-  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u\n", rateHz, fast ? "gps_only" : "all", gpsOk ? "ok" : "missing", i2cKhz);
+  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching);
   emit(line);
 }
 
 // ---------------------------------------------------------------- GPS set-up
 // Everything goes to the receiver's RAM only; a power cycle restores its defaults.
+static bool gnssIs(const uint8_t *want) {
+  uint8_t v;
+  for (int i = 0; i < 4; i++) if (!gnss.getVal8(GNSS_KEYS[i], &v, VAL_LAYER_RAM, WAIT_MS) || v != want[i]) return false;
+  return true;
+}
+// Changing the systems makes the receiver start its search again, so only when they differ.
 static bool applyGnss(bool gpsOnly) {
+  const uint8_t *want = gpsOnly ? GNSS_FAST : GNSS_NORMAL;
+  if (gnssIs(want)) return true;
   bool ok = gnss.newCfgValset(VAL_LAYER_RAM);
-  for (int i = 0; i < 4; i++) ok &= gnss.addCfgValset8(GNSS_KEYS[i], gpsOnly ? 0 : gnssDefault[i]);
-  return gnss.sendCfgValset(WAIT_MS) && ok;
+  for (int i = 0; i < 4; i++) ok &= gnss.addCfgValset8(GNSS_KEYS[i], want[i]);
+  ok = gnss.sendCfgValset(WAIT_MS) && ok;
+  delay(500);                                  // it doesn't answer while it restarts
+  return ok || gnssIs(want);
 }
 
 // An ACK can time out while the receiver re-acquires even though the change was made: ask it.
 static void readBack() {
-  uint8_t hz = 0, gal = 1, bds = 1;
+  uint8_t hz = 0, gal = 1;
   if (gnss.getNavigationFrequency(&hz, VAL_LAYER_RAM, WAIT_MS) && hz) rateHz = hz;
-  if (gnss.getVal8(UBLOX_CFG_SIGNAL_GAL_ENA, &gal, VAL_LAYER_RAM, WAIT_MS) &&
-      gnss.getVal8(UBLOX_CFG_SIGNAL_BDS_ENA, &bds, VAL_LAYER_RAM, WAIT_MS))
-    fast = !gal && !bds;
+  if (gnss.getVal8(UBLOX_CFG_SIGNAL_GAL_ENA, &gal, VAL_LAYER_RAM, WAIT_MS)) fast = !gal;
 }
 
 // Drop systems before raising the rate; lower the rate before adding them back.
@@ -80,24 +94,33 @@ static void setMode(bool wantFast) {
   if (fast != wantFast || rateHz != hz) emit("# WARN gps mode change incomplete, try again\n");
 }
 
+// One setting, tried again when its answer got lost among the position messages.
+template <typename F> static bool setting(const char *what, F f) {
+  for (int i = 0; i < 4; i++) if (f()) return true;
+  snprintf(line, sizeof(line), "# WARN gps setting failed: %s\n", what);
+  emit(line);
+  return false;
+}
+
+// Satellite reports ("# sky") are off in a fast drive: the receiver has no time to spare there.
+static void setSearching(bool on) {
+  searching = on;
+  setting("rate", [] { return gnss.setNavigationFrequency(searching ? HZ_SEARCH : rateHz, VAL_LAYER_RAM, WAIT_MS); });
+  setting("satellite messages", [] { return gnss.setAutoNAVSATrate(searching ? 4 : fast ? 0 : 20, false, VAL_LAYER_RAM, WAIT_MS); });
+  fixMs = noFixMs = millis();
+}
+
 static void setupGps() {
   lastTryMs = millis();
   gpsOk = false;
   Wire.beginTransmission(GPS_ADDR);
   if (Wire.endTransmission() || !gnss.begin(Wire, GPS_ADDR, WAIT_MS)) { emit("# ERROR gps not found\n"); return; }
   gnss.setI2CTransactionSize(128);
-  // The receiver's own set of systems, read once before we change it. After an ESP32-only
-  // restart the receiver may still be GPS-only: then keep the built-in list.
-  if (!knowDefaults) {
-    uint8_t v[4];
-    bool ok = true;
-    for (int i = 0; i < 4; i++) ok = ok && gnss.getVal8(GNSS_KEYS[i], &v[i], VAL_LAYER_RAM, WAIT_MS);
-    if (ok) { knowDefaults = true; if (v[0] || v[1] || v[2]) memcpy(gnssDefault, v, sizeof(v)); }
-  }
-  bool ok = gnss.setI2COutput(COM_TYPE_UBX, VAL_LAYER_RAM, WAIT_MS);
+  bool ok = setting("output", [] { return gnss.setI2COutput(COM_TYPE_UBX, VAL_LAYER_RAM, WAIT_MS); });
   setMode(fast);
-  ok &= gnss.setDynamicModel(DYN_MODEL_AUTOMOTIVE, VAL_LAYER_RAM, WAIT_MS);
-  ok &= gnss.setAutoPVT(true, VAL_LAYER_RAM, WAIT_MS);
+  ok &= setting("car mode", [] { return gnss.setDynamicModel(DYN_MODEL_AUTOMOTIVE, VAL_LAYER_RAM, WAIT_MS); });
+  ok &= setting("position messages", [] { return gnss.setAutoPVT(true, VAL_LAYER_RAM, WAIT_MS); });
+  setSearching(true);
   emit(ok ? "# gps ok\n" : "# WARN gps answered but some settings failed\n");
   gpsOk = true;
   lastPvtMs = millis();
@@ -121,6 +144,34 @@ static int64_t utcMs(const UBX_NAV_PVT_data_t &d) {
   return ((daysOf(d.year, d.month, d.day) * 24 + d.hour) * 60 + d.min) * 60000LL + d.sec * 1000LL + (d.nano >= 0 ? d.nano + 500000 : d.nano - 500000) / 1000000;
 }
 
+// What the receiver hears, whether or not it can use it: satellites heard and used, the strongest
+// signals (system, number, dB-Hz; * = used) and the radio's own state. Good signals are 35 to 50.
+static void skyLine(bool haveFix) {
+  static UBX_MON_RF_data_t rf = {};
+  static bool haveRf = false;
+  if (!haveFix) haveRf = gnss.getRFinformation(&rf, WAIT_MS);         // a poll waits, so never during a drive
+  UBX_NAV_SAT_data_t &d = gnss.packetUBXNAVSAT->data;
+  const int n = d.header.numSvs;
+  int seen = 0, used = 0, top[8], nTop = 0;
+  for (int i = 0; i < n; i++) {
+    if (d.blocks[i].flags.bits.svUsed) used++;
+    if (!d.blocks[i].cno) continue;
+    seen++;
+    int k = nTop < 8 ? nTop++ : 8;
+    while (k > 0 && d.blocks[top[k - 1]].cno < d.blocks[i].cno) { if (k < 8) top[k] = top[k - 1]; k--; }
+    if (k < 8) top[k] = i;
+  }
+  int at = snprintf(line, sizeof(line), "# sky seen=%d used=%d top=", seen, used);
+  for (int i = 0; i < nTop; i++) {
+    const UBX_NAV_SAT_block_t &b = d.blocks[top[i]];
+    at += snprintf(line + at, sizeof(line) - at, "%s%c%u:%u%s", i ? "," : "", b.gnssId < 7 ? "GSEBIQR"[b.gnssId] : '?', b.svId, b.cno, b.flags.bits.svUsed ? "*" : "");
+  }
+  if (haveRf) at += snprintf(line + at, sizeof(line) - at, " noise=%u agc=%u jam=%u ant=%u", rf.blocks[0].noisePerMS, rf.blocks[0].agcCnt, rf.blocks[0].jamInd, rf.blocks[0].antStatus);
+  snprintf(line + at, sizeof(line) - at, "\n");
+  emit(line);
+  gnss.flushNAVSAT();
+}
+
 static void pollGps(uint32_t now) {
   if (!gpsOk) { if (now - lastTryMs >= RETRY_MS) { setupGps(); printHeader(); } return; }
   gnss.checkUblox();
@@ -140,6 +191,11 @@ static void pollGps(uint32_t now) {
              d.hMSL / 1000.0, d.gSpeed / 1000.0, d.headMot / 1e5, d.velD / 1000.0,
              d.hAcc / 1000.0, d.vAcc / 1000.0, d.sAcc / 1000.0, d.pDOP / 100.0, (long long)utcMs(d));
     emit(line);
+    if (gnss.packetUBXNAVSAT && gnss.packetUBXNAVSAT->moduleQueried) skyLine(d.flags.bits.gnssFixOK);
+    const bool fixed = d.flags.bits.gnssFixOK && d.fixType >= 3;
+    (fixed ? fixMs : noFixMs) = now;            // when there last was, and wasn't, a fix
+    if (searching && fixed && now - noFixMs >= STEADY_MS) setSearching(false);
+    else if (!searching && !fixed && now - fixMs >= LOST_MS) setSearching(true);
   } else if (now - lastPvtMs >= SILENCE_MS) {
     emit("# WARN gps silent, starting it again\n");
     setupGps();
@@ -153,7 +209,7 @@ static void onCmd(char c) {
   else if (c == 'F' || c == 'N') {
     const bool want = c == 'F';
     prefs.putBool("fast", want);
-    if (gpsOk) setMode(want); else fast = want;
+    if (gpsOk) { setMode(want); setSearching(true); lastPvtMs = millis(); } else fast = want;
     printHeader();
   }
 }
