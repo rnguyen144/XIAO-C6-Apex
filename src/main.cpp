@@ -34,18 +34,20 @@ static Preferences prefs;
 static WebServer web(80);
 static bool wifiOk = false, gpsOk = false, fast = true, knowDefaults = false;
 static uint8_t rateHz = HZ_FAST;
+static uint16_t i2cKhz = 100;
 static uint32_t lastTryMs = 0, lastPvtMs = 0, statMs = 0, statGps = 0, statLoopUs = 0;
 static char line[240];
 
 static void emit(const char *s) {
   size_t n = strlen(s);
-  Serial.write((const uint8_t *)s, n);
+  // Plugged into a PC that isn't reading, a full USB buffer would hold up the whole loop: drop the line.
+  if (!Serial || (size_t)Serial.availableForWrite() >= n) Serial.write((const uint8_t *)s, n);
   WifiHost::write(s, n);
 }
 
 static void printHeader() {
   emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms\n");
-  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s\n", rateHz, fast ? "gps_only" : "all", gpsOk ? "ok" : "missing");
+  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u\n", rateHz, fast ? "gps_only" : "all", gpsOk ? "ok" : "missing", i2cKhz);
   emit(line);
 }
 
@@ -188,7 +190,7 @@ static void setupWeb() {
 void setup() {
   Serial.setTxBufferSize(4096);
   Serial.begin(921600);
-  Serial.setTxTimeoutMs(0);          // never wait for a PC that isn't reading
+  Serial.setTxTimeoutMs(1);          // not 0: the core's retry counter then wraps and it waits forever
   prefs.begin("apex", false);
   fast = prefs.getBool("fast", true);
   rateHz = fast ? HZ_FAST : HZ_NORMAL;
@@ -196,11 +198,21 @@ void setup() {
   // External pull-ups on the bus allow 400 kHz; without them the internal ones only manage 100 kHz.
   pinMode(PIN_SDA, INPUT_PULLDOWN);
   pinMode(PIN_SCL, INPUT_PULLDOWN);
-  delayMicroseconds(200);
-  const bool pullups = digitalRead(PIN_SDA) && digitalRead(PIN_SCL);
+  // A restart in the middle of a transfer leaves the receiver holding a line low: clock it free first.
+  bool pullups = false;
+  for (int i = 0; i < 20 && !pullups; i++) {
+    delayMicroseconds(200);
+    pullups = digitalRead(PIN_SDA) && digitalRead(PIN_SCL);
+    if (pullups) break;
+    pinMode(PIN_SCL, OUTPUT_OPEN_DRAIN);
+    digitalWrite(PIN_SCL, LOW);
+    delayMicroseconds(10);
+    pinMode(PIN_SCL, INPUT_PULLDOWN);
+  }
   pinMode(PIN_SDA, INPUT);
   pinMode(PIN_SCL, INPUT);
-  Wire.begin(PIN_SDA, PIN_SCL, pullups ? 400000 : 100000);
+  i2cKhz = pullups ? 400 : 100;
+  Wire.begin(PIN_SDA, PIN_SCL, i2cKhz * 1000UL);
   Wire.setTimeOut(20);
 
   wifiOk = WifiHost::begin();

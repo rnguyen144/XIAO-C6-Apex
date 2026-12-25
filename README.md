@@ -6,7 +6,8 @@ with a u-blox M10 (SAM-M10Q). It stands apart from XIAO-C6-GPS-IMU, which stays 
 Compared with that firmware: vertical speed (for road slope) and UTC time in every line, starts in the fast mode,
 remembers the mode, updates over Wi-Fi, and doesn't use the IMU.
 
-**Compiles; not yet run on a board.**
+**Runs on the board (1.0.1):** the GPS is found, streams at 18 Hz and 10 Hz, and the mode survives a restart, all checked over USB.
+Not yet checked: a phone connecting over Wi-Fi, an update over Wi-Fi, a drive.
 
 ## Wiring
 
