@@ -14,10 +14,10 @@
 
 #include "config.h"
 
-// Lower than the 20 dBm default: the phone is a metre or two away, and the
+// Lower than the 20 dBm default because the
 // GPS antenna is a few centimetres from this radio.
 #ifndef APEX_TX_POWER
-#define APEX_TX_POWER WIFI_POWER_8_5dBm
+#define APEX_TX_POWER WIFI_POWER_15dBm
 #endif
 
 namespace WifiHost {
