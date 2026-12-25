@@ -52,6 +52,8 @@ static void closeClient() {
 bool begin() {
   WiFi.mode(WIFI_AP);
   WiFi.setTxPower(APEX_TX_POWER);
+  const IPAddress ip(APEX_IP);
+  WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
   WiFi.softAP(APEX_SSID, APEX_PASS, APEX_CHANNEL, 0, 2);
   WiFi.setTxPower(APEX_TX_POWER);  // softAP() can reset it
   esp_wifi_set_ps(WIFI_PS_NONE);

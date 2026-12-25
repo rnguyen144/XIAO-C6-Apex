@@ -214,7 +214,7 @@ static void onCmd(char c) {
   }
 }
 
-// ---------------------------------------------------------------- update over Wi-Fi: http://192.168.4.1/
+// ---------------------------------------------------------------- update over Wi-Fi: http://192.168.77.1/
 static const char PAGE[] =
     "<!doctype html><meta name=viewport content='width=device-width'><title>Apex</title>"
     "<body style='font-family:sans-serif;max-width:420px;margin:40px auto;padding:0 16px'>"

@@ -6,8 +6,9 @@ with a u-blox M10 (SAM-M10Q). It stands apart from XIAO-C6-GPS-IMU, which stays 
 Compared with that firmware: vertical speed (for road slope) and UTC time in every line, starts in the fast mode,
 remembers the mode, updates over Wi-Fi, and doesn't use the IMU.
 
-**Runs on the board (1.1.0):** the GPS is found, the mode survives a restart, and a phone connects over Wi-Fi.
-Not yet checked: 1.1.0 with a satellite fix (going from searching to full rate), an update over Wi-Fi, a drive.
+**Runs on the board (1.1.1):** the GPS is found, the mode survives a restart, and a phone connects over Wi-Fi.
+An update over Wi-Fi works too.
+Not yet checked: 1.1 with a real satellite fix (going to full rate was tried with a made-up one), a drive.
 
 ## Wiring
 
@@ -25,12 +26,12 @@ With 4.7 kΩ pull-ups on SDA and SCL the bus runs at 400 kHz. Without them it ru
     pio device monitor
 
 The first flash is over USB. If the board doesn't show up: hold BOOT, tap RESET, release BOOT. After that you can join the
-board's Wi-Fi, open http://192.168.4.1/ and send `.pio/build/xiao_c6/firmware.bin`.
+board's Wi-Fi, open http://192.168.77.1/ and send `.pio/build/xiao_c6/firmware.bin`.
 
 ## Wi-Fi
 
-Network **Apex**, password **apextimer1** (`src/config.h`), WebSocket `ws://192.168.4.1:81/`.
-It uses channel 11 and address 192.168.4.1, the same address as the other boards: run only one host at a time. Anyone with the
+Network **Apex**, password **apextimer1** (`src/config.h`), WebSocket `ws://192.168.77.1:81/`.
+It uses channel 11 and address 192.168.77.1. The other boards use 192.168.4.1, and so do eero home routers. Anyone with the
 password can also update the firmware, so change it if that matters.
 
 ## Output

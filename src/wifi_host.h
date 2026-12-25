@@ -1,5 +1,5 @@
 // wifi_host.h - the board's own Wi-Fi network and the WebSocket stream to the app.
-// ws://192.168.4.1:81/ sends the same text lines as USB. Text sent back is commands.
+// ws://192.168.77.1:81/ sends the same text lines as USB. Text sent back is commands.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
