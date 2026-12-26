@@ -7,8 +7,8 @@ Compared with that firmware: vertical speed (for road slope) and UTC time in eve
 remembers the mode, updates over Wi-Fi, sends the motion sensor at 94 readings a second instead of 469, and
 takes satellite orbit data from the app for a quicker first fix. The app puts GPS and motion sensor together.
 
-**Runs on the board (1.3.0):** 3D fix by a window, full rate with it, motion sensor without a lost reading, satellite
-data over USB and Wi-Fi. Not yet checked: a drive, the MPU6050.
+**Runs on the board (1.4.0):** 3D fix by a window, full rate with it, motion sensor without a lost reading, satellite
+data over USB and Wi-Fi, car values passed on at 30 a second with a PC in place of the OBD board. Not yet checked: a drive, the MPU6050, the real OBD board.
 
 ## Wiring
 
@@ -50,6 +50,11 @@ The same on USB (921600 baud) and Wi-Fi:
 is the motion sensor in m/s² and deg/s, in its own axes, with the time in the middle of the five readings averaged. `t_us` is the
 same clock in both; a G line is stamped when the board gets it, some 50 ms after the moment it is about. Lines that start with `#` are status.
 
+With an OBD board ([XIAO-C6-Apex-OBD](https://github.com/rnguyen144/XIAO-C6-Apex-OBD)) on the same Wi-Fi, what it reads from the car comes too, on the same clock:
+
+    O,t_us,tx,request,answer
+    # car fw=obd-1.0.0 state=ok bus=500/11 rate=46 items=6 cfg=ccbc1640 err=0 ecu=7E8
+
 Without a fix the receiver runs at 2 Hz, which leaves it time to search; it goes to full rate after 2 s of steady fix.
 Meanwhile this line says what it hears (`*` = used; 35 to 50 dB-Hz is good, under 25 is too weak):
 
@@ -65,6 +70,7 @@ buildings or indoors the position can wander by many times that. The app holds t
 | `N` | GPS and Galileo, 10 Hz (default) |
 | `h` | Print the column names and settings |
 | `C` | Cold start: the receiver forgets everything and searches from nothing |
+| `X<text>` + newline | Passes the text on to the OBD board: `P...` its list of values, `Q...` a single question |
 | `U<hex>` + newline | One UBX-MGA message (orbit, time, place) for the receiver. Other messages are refused. Wait for `# aid ok= bad=` before the next |
 
 ### Comparing receiver settings

@@ -37,7 +37,7 @@ static bool     open_ = false, fresh = false;
 static uint32_t acceptMs = 0;
 static char     req[1024];
 static size_t   reqLen = 0;
-static uint8_t  in[256];
+static uint8_t  in[1600];       // the list for the OBD board is one message of up to 1400 characters
 static size_t   inLen = 0;
 
 static uint32_t sentBytes = 0, dropBytes = 0;
@@ -54,7 +54,7 @@ bool begin() {
   WiFi.setTxPower(APEX_TX_POWER);
   const IPAddress ip(APEX_IP);
   WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
-  WiFi.softAP(APEX_SSID, APEX_PASS, APEX_CHANNEL, 0, 2);
+  WiFi.softAP(APEX_SSID, APEX_PASS, APEX_CHANNEL, 0, 4);   // phone, OBD board, a PC
   WiFi.setTxPower(APEX_TX_POWER);  // softAP() can reset it
   esp_wifi_set_ps(WIFI_PS_NONE);
 

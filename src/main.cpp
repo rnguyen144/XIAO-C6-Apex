@@ -6,6 +6,8 @@
 //     hacc_m,vacc_m,sacc_mps,pdop,utc_ms,vel_north_mps,vel_east_mps,corrected
 // and the motion sensor, about 100 times a second (the app puts the two together):
 //   I,t_us,ax,ay,az,gx,gy,gz            m/s2, deg/s, sensor axes, same clock as G lines
+// and what the OBD board reads from the car, if there is one (XIAO-C6-Apex-OBD), on the same clock:
+//   O,t_us,tx,request,answer            hex
 // Compared with XIAO-C6-GPS-IMU: adds vertical speed (road slope) and UTC time,
 // starts with GPS + Galileo, keeps the chosen mode across power cycles, updates over
 // Wi-Fi, and passes satellite orbit data from the app on to the receiver.
@@ -15,6 +17,7 @@
 #include <SparkFun_u-blox_GNSS_v3.h>
 #include <Update.h>
 #include <WebServer.h>
+#include <WiFiUdp.h>
 #include <Wire.h>
 
 #include "config.h"
@@ -58,6 +61,7 @@ static void emit(const char *s) {
 static void printHeader() {
   emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms,vel_north_mps,vel_east_mps,corrected\n");
   emit("#cols I,t_us,ax,ay,az,gx,gy,gz\n");
+  emit("#cols O,t_us,tx,request,answer\n");
   snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d imu=%s\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching, imuName);
   emit(line);
 }
@@ -255,7 +259,41 @@ static void coldStart() {
   setSearching(true);
 }
 
-// ---------------------------------------------------------------- commands: h header, F fast, N normal, C cold start
+// ---------------------------------------------------------------- the OBD board
+// It joins our network and talks UDP. Its answers say how long ago they began, which puts them on this
+// board's clock; commands from the app that start with X go to it as they are.
+static WiFiUDP car;
+static IPAddress carIp;
+static uint16_t carPort = 0;
+static void pollCar() {
+  static char in[1500], out[1500];
+  for (int k = 0; k < 8 && car.parsePacket() > 0; k++) {
+    const uint32_t now = micros();
+    const int n = car.read(in, sizeof(in) - 1);
+    if (n <= 0) continue;
+    in[n] = 0;
+    carIp = car.remoteIP();
+    carPort = car.remotePort();
+    for (char *save, *l = strtok_r(in, "\n", &save); l; l = strtok_r(nullptr, "\n", &save)) {
+      if (l[0] == 'O' && l[1] == ',') {
+        char *rest;
+        const uint32_t age = strtoul(l + 2, &rest, 10);
+        if (*rest != ',') continue;
+        snprintf(out, sizeof(out), "O,%lu%s\n", (unsigned long)(now - age), rest);
+      } else if (!strncmp(l, "# car", 5)) snprintf(out, sizeof(out), "%s\n", l);
+      else continue;
+      emit(out);
+    }
+  }
+}
+static void toCar(const char *s, size_t n) {
+  if (!carPort) { emit("# car none\n"); return; }
+  car.beginPacket(carIp, carPort);
+  car.write((const uint8_t *)s, n);
+  car.endPacket();
+}
+
+// ---------------------------------------------------------------- commands: X... to the OBD board, h header, F fast, N normal, C cold start
 static void onCmd(char c) {
   static char hex[224];
   static int nHex = -1;                       // -1: not inside a "U" line
@@ -266,6 +304,17 @@ static void onCmd(char c) {
     else if (nHex < (int)sizeof(hex)) { hex[nHex++] = c; hexMs = millis(); }
     return;
   }
+  static char xs[1450];
+  static int nX = -1;                         // -1: not inside an "X" line
+  static uint32_t xMs = 0;
+  if (nX >= 0 && millis() - xMs > 2000) nX = -1;
+  if (nX >= 0) {
+    xMs = millis();
+    if (c == '\n') { if (nX < (int)sizeof(xs)) toCar(xs, nX); nX = -1; }
+    else if (nX < (int)sizeof(xs)) xs[nX++] = c;
+    return;
+  }
+  if (c == 'X') { nX = 0; xMs = millis(); return; }
 #ifdef APEX_LAB
   // "K<key hex>=<value>\n" changes any receiver setting (RAM only), for comparing settings at the desk
   static char lab[40];
@@ -358,7 +407,7 @@ void setup() {
   Wire.setTimeOut(20);
 
   wifiOk = WifiHost::begin();
-  if (wifiOk) setupWeb();
+  if (wifiOk) { setupWeb(); car.begin(APEX_CAR_PORT); }
   emit(wifiOk ? "# boot " APEX_FW " wifi=" APEX_SSID "\n" : "# ERROR wifi start failed\n");
   if (!pullups) emit("# WARN i2c has no external pull-ups, running slowly\n");
   imuName = Imu::begin();
@@ -376,6 +425,7 @@ void loop() {
     WifiHost::poll(onCmd);
     if (WifiHost::takeNewClient()) printHeader();
     web.handleClient();
+    pollCar();
   }
   if (now - statMs >= 1000) {
     statMs += 1000;
