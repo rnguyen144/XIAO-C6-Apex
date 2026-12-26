@@ -3,11 +3,11 @@
 //
 // Sends every GPS solution to the phone app over the board's own Wi-Fi, and to USB:
 //   G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,
-//     hacc_m,vacc_m,sacc_mps,pdop,utc_ms
+//     hacc_m,vacc_m,sacc_mps,pdop,utc_ms,vel_north_mps,vel_east_mps,corrected
 // and the motion sensor, about 100 times a second (the app puts the two together):
 //   I,t_us,ax,ay,az,gx,gy,gz            m/s2, deg/s, sensor axes, same clock as G lines
 // Compared with XIAO-C6-GPS-IMU: adds vertical speed (road slope) and UTC time,
-// starts in the fast mode, keeps the chosen mode across power cycles, updates over
+// starts with GPS + Galileo, keeps the chosen mode across power cycles, updates over
 // Wi-Fi, and passes satellite orbit data from the app on to the receiver.
 // =============================================================================
 #include <Arduino.h>
@@ -56,7 +56,7 @@ static void emit(const char *s) {
 }
 
 static void printHeader() {
-  emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms\n");
+  emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms,vel_north_mps,vel_east_mps,corrected\n");
   emit("#cols I,t_us,ax,ay,az,gx,gy,gz\n");
   snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d imu=%s\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching, imuName);
   emit(line);
@@ -192,10 +192,11 @@ static void pollGps(uint32_t now) {
     fmtDeg7(lat, sizeof(lat), d.lat);
     fmtDeg7(lon, sizeof(lon), d.lon);
     // a solution the receiver itself doesn't trust is reported as no fix
-    snprintf(line, sizeof(line), "G,%lu,%lu,%u,%u,%s,%s,%.2f,%.3f,%.2f,%.3f,%.2f,%.2f,%.3f,%.2f,%lld\n",
+    snprintf(line, sizeof(line), "G,%lu,%lu,%u,%u,%s,%s,%.2f,%.3f,%.2f,%.3f,%.2f,%.2f,%.3f,%.2f,%lld,%.3f,%.3f,%u\n",
              (unsigned long)t, (unsigned long)d.iTOW, d.flags.bits.gnssFixOK ? d.fixType : 0, d.numSV, lat, lon,
              d.hMSL / 1000.0, d.gSpeed / 1000.0, d.headMot / 1e5, d.velD / 1000.0,
-             d.hAcc / 1000.0, d.vAcc / 1000.0, d.sAcc / 1000.0, d.pDOP / 100.0, (long long)utcMs(d));
+             d.hAcc / 1000.0, d.vAcc / 1000.0, d.sAcc / 1000.0, d.pDOP / 100.0, (long long)utcMs(d),
+             d.velN / 1000.0, d.velE / 1000.0, d.flags.bits.diffSoln);
     emit(line);
     if (gnss.packetUBXNAVSAT && gnss.packetUBXNAVSAT->moduleQueried) skyLine(d.flags.bits.gnssFixOK);
     const bool fixed = d.flags.bits.gnssFixOK && d.fixType >= 3;
@@ -265,6 +266,28 @@ static void onCmd(char c) {
     else if (nHex < (int)sizeof(hex)) { hex[nHex++] = c; hexMs = millis(); }
     return;
   }
+#ifdef APEX_LAB
+  // "K<key hex>=<value>\n" changes any receiver setting (RAM only), for comparing settings at the desk
+  static char lab[40];
+  static int nLab = -1;
+  if (nLab >= 0) {
+    if (c != '\n') { if (nLab < (int)sizeof(lab) - 1) lab[nLab++] = c; return; }
+    lab[nLab] = 0; nLab = -1;
+    const char *eq = strchr(lab, '=');
+    if (eq) {
+      const uint32_t key = strtoul(lab, nullptr, 16);
+      const long v = strtol(eq + 1, nullptr, 0);
+      bool ok = false;
+      for (int i = 0; i < 4 && !ok; i++) ok = (key >> 28) <= 2 ? gnss.setVal8(key, v, VAL_LAYER_RAM, WAIT_MS) : (key >> 28) == 3 ? gnss.setVal16(key, v, VAL_LAYER_RAM, WAIT_MS) : gnss.setVal32(key, v, VAL_LAYER_RAM, WAIT_MS);
+      uint8_t now8 = 0;
+      const bool got = (key >> 28) <= 2 && gnss.getVal8(key, &now8, VAL_LAYER_RAM, WAIT_MS);
+      snprintf(line, sizeof(line), "# lab %08lx=%ld ok=%d reads=%d\n", (unsigned long)key, v, ok, got ? now8 : -1);
+      emit(line);
+    }
+    return;
+  }
+  if (c == 'K') { nLab = 0; return; }
+#endif
   if (c == 'U') { nHex = 0; hexMs = millis(); return; }
   if (c == 'C' && gpsOk) { aidOk = aidBad = 0; coldStart(); return; }
   if (c == 'h') printHeader();
@@ -311,7 +334,7 @@ void setup() {
   Serial.begin(921600);
   Serial.setTxTimeoutMs(1);          // not 0: the core's retry counter then wraps and it waits forever
   prefs.begin("apex", false);
-  fast = prefs.getBool("fast", true);
+  fast = prefs.getBool("fast", false);
   rateHz = fast ? HZ_FAST : HZ_NORMAL;
 
   // External pull-ups on the bus allow 400 kHz; without them the internal ones only manage 100 kHz.

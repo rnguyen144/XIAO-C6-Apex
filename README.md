@@ -3,11 +3,11 @@
 Firmware for the GPS board of the [Apex](https://github.com/rnguyen144/apex-timer) phone app: a Seeed XIAO ESP32-C6
 with a u-blox M10 (SAM-M10Q). It stands apart from XIAO-C6-GPS-IMU, which stays as it is, and runs on the same board.
 
-Compared with that firmware: vertical speed (for road slope) and UTC time in every line, starts in the fast mode,
+Compared with that firmware: vertical speed (for road slope) and UTC time in every line, starts with GPS and Galileo at 10 Hz,
 remembers the mode, updates over Wi-Fi, sends the motion sensor at 94 readings a second instead of 469, and
 takes satellite orbit data from the app for a quicker first fix. The app puts GPS and motion sensor together.
 
-**Runs on the board (1.2.0):** 3D fix by a window, full rate with it, motion sensor without a lost reading, satellite
+**Runs on the board (1.3.0):** 3D fix by a window, full rate with it, motion sensor without a lost reading, satellite
 data over USB and Wi-Fi. Not yet checked: a drive, the MPU6050.
 
 ## Wiring
@@ -41,9 +41,9 @@ password can also update the firmware, so change it if that matters.
 
 The same on USB (921600 baud) and Wi-Fi:
 
-    G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms
+    G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms,vel_north_mps,vel_east_mps,corrected
 
-`fix` is 0 when the receiver doesn't trust its own solution; `utc_ms` is 0 until it knows the time.
+`corrected` is 1 while correction signals (WAAS, EGNOS) are in use. `fix` is 0 when the receiver doesn't trust its own solution; `utc_ms` is 0 until it knows the time.
 
     I,t_us,ax,ay,az,gx,gy,gz
 
@@ -61,10 +61,25 @@ buildings or indoors the position can wander by many times that. The app holds t
 
 | Command | |
 |---|---|
-| `F` | Fast: GPS satellites only, 18 Hz (default) |
-| `N` | GPS and Galileo, 10 Hz |
+| `F` | Fast: GPS satellites only, 18 Hz |
+| `N` | GPS and Galileo, 10 Hz (default) |
 | `h` | Print the column names and settings |
 | `C` | Cold start: the receiver forgets everything and searches from nothing |
 | `U<hex>` + newline | One UBX-MGA message (orbit, time, place) for the receiver. Other messages are refused. Wait for `# aid ok= bad=` before the next |
+
+### Comparing receiver settings
+
+`pio run -e lab -t upload` adds a command, `K<key hex>=<value>` + newline, that changes any receiver setting until the next restart.
+With the board still by a window (weak signals, 40 s each, 25 December 2026), the speed it reported was off by (rms):
+
+| Setting | Error |
+|---|---|
+| GPS + Galileo, car mode | 0.37 and 0.57 m/s in two tries |
+| GPS only at 18 Hz, car mode | 0.58 m/s |
+| All four systems, car mode | 0.55 m/s |
+| GPS + Galileo, "portable" mode | 0.60 m/s |
+| GPS + Galileo, "airborne 4 g" mode | 3.9 m/s |
+
+So the car mode stays. The motion sensor fills in between readings, so in the simulation 10 Hz times runs as well as 18 Hz.
 
 Satellite data from a PC: `node --no-warnings tools/orbits.mjs COM3` in [apex-timer](https://github.com/rnguyen144/apex-timer).
