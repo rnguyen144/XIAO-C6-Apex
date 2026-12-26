@@ -4,9 +4,11 @@
 // Sends every GPS solution to the phone app over the board's own Wi-Fi, and to USB:
 //   G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,
 //     hacc_m,vacc_m,sacc_mps,pdop,utc_ms
+// and the motion sensor, about 100 times a second (the app puts the two together):
+//   I,t_us,ax,ay,az,gx,gy,gz            m/s2, deg/s, sensor axes, same clock as G lines
 // Compared with XIAO-C6-GPS-IMU: adds vertical speed (road slope) and UTC time,
 // starts in the fast mode, keeps the chosen mode across power cycles, updates over
-// Wi-Fi, and leaves out the IMU stream, which the app doesn't need.
+// Wi-Fi, and passes satellite orbit data from the app on to the receiver.
 // =============================================================================
 #include <Arduino.h>
 #include <Preferences.h>
@@ -16,6 +18,7 @@
 #include <Wire.h>
 
 #include "config.h"
+#include "imu.h"
 #include "wifi_host.h"
 
 static const uint8_t  PIN_SDA = 22, PIN_SCL = 23;
@@ -43,6 +46,7 @@ static uint8_t rateHz = HZ_FAST;
 static uint16_t i2cKhz = 100;
 static uint32_t lastTryMs = 0, lastPvtMs = 0, fixMs = 0, noFixMs = 0, statMs = 0, statGps = 0, statLoopUs = 0;
 static char line[240];
+static const char *imuName = "none";
 
 static void emit(const char *s) {
   size_t n = strlen(s);
@@ -53,7 +57,8 @@ static void emit(const char *s) {
 
 static void printHeader() {
   emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms\n");
-  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching);
+  emit("#cols I,t_us,ax,ay,az,gx,gy,gz\n");
+  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d imu=%s\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching, imuName);
   emit(line);
 }
 
@@ -120,6 +125,7 @@ static void setupGps() {
   setMode(fast);
   ok &= setting("car mode", [] { return gnss.setDynamicModel(DYN_MODEL_AUTOMOTIVE, VAL_LAYER_RAM, WAIT_MS); });
   ok &= setting("position messages", [] { return gnss.setAutoPVT(true, VAL_LAYER_RAM, WAIT_MS); });
+  setting("ack", [] { return gnss.setAckAiding(1, VAL_LAYER_RAM, WAIT_MS); });
   setSearching(true);
   emit(ok ? "# gps ok\n" : "# WARN gps answered but some settings failed\n");
   gpsOk = true;
@@ -203,8 +209,64 @@ static void pollGps(uint32_t now) {
   }
 }
 
-// ---------------------------------------------------------------- commands: h header, F fast, N normal
+static void imuLine(const Imu::Reading &r) {
+  snprintf(line, sizeof(line), "I,%lu,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f\n", (unsigned long)r.t, r.a[0], r.a[1], r.a[2], r.g[0], r.g[1], r.g[2]);
+  emit(line);
+}
+
+// ---------------------------------------------------------------- satellite data from the app
+// "U<hex>\n" is one UBX-MGA message (orbits, clock, rough place, time). Anything else is refused, so this
+// can't change settings. The receiver says for each one whether it took it.
+static uint16_t aidOk = 0, aidBad = 0;
+static void aid(const char *hex, size_t n) {
+  static uint8_t b[110];
+  const size_t len = n / 2;
+  bool ok = gpsOk && !(n & 1) && len >= 12 && len <= sizeof(b);
+  for (size_t i = 0; ok && i < len; i++) {
+    const char h[3] = {hex[2 * i], hex[2 * i + 1], 0};
+    ok = isxdigit(h[0]) && isxdigit(h[1]);
+    b[i] = (uint8_t)strtoul(h, nullptr, 16);
+  }
+  ok = ok && b[2] == UBX_CLASS_MGA && (size_t)(b[4] | (b[5] << 8)) + 8 == len;
+  if (ok) {
+    if (gnss.packetUBXMGAACK) gnss.packetUBXMGAACK->tail = gnss.packetUBXMGAACK->head;
+    const uint8_t before = gnss.packetUBXMGAACK ? gnss.packetUBXMGAACK->tail : 0;
+    ok = gnss.pushAssistNowData(b, len, SFE_UBLOX_MGA_ASSIST_ACK_YES, 400) == len && gnss.packetUBXMGAACK;
+    if (ok) {
+      const uint8_t at = gnss.packetUBXMGAACK->tail;
+      const auto &a = gnss.packetUBXMGAACK->data[(at + UBX_MGA_ACK_DATA0_RINGBUFFER_LEN - 1) % UBX_MGA_ACK_DATA0_RINGBUFFER_LEN];
+      ok = at != before && a.msgId == b[3] && a.type == 1 && a.infoCode == SFE_UBLOX_MGA_ACK_INFOCODE_ACCEPTED;
+    }
+  }
+  ok ? aidOk++ : aidBad++;
+  lastPvtMs = millis();                  // positions pause while it takes these in: not a fault
+  snprintf(line, sizeof(line), "# aid ok=%u bad=%u\n", aidOk, aidBad);
+  emit(line);
+}
+
+// Forget everything and search from nothing, as after months without power. Settings are kept.
+static void coldStart() {
+  uint8_t m[] = {0xB5, 0x62, 0x06, 0x04, 4, 0, 0xFF, 0xFF, 0x02, 0, 0, 0};
+  for (size_t i = 2; i < sizeof(m) - 2; i++) { m[10] += m[i]; m[11] += m[10]; }
+  gnss.pushRawData(m, sizeof(m));
+  emit("# cold start\n");
+  lastPvtMs = millis();
+  setSearching(true);
+}
+
+// ---------------------------------------------------------------- commands: h header, F fast, N normal, C cold start
 static void onCmd(char c) {
+  static char hex[224];
+  static int nHex = -1;                       // -1: not inside a "U" line
+  static uint32_t hexMs = 0;
+  if (nHex >= 0 && millis() - hexMs > 2000) nHex = -1;       // it was cut off
+  if (nHex >= 0) {
+    if (c == '\n') { aid(hex, nHex); nHex = -1; }
+    else if (nHex < (int)sizeof(hex)) { hex[nHex++] = c; hexMs = millis(); }
+    return;
+  }
+  if (c == 'U') { nHex = 0; hexMs = millis(); return; }
+  if (c == 'C' && gpsOk) { aidOk = aidBad = 0; coldStart(); return; }
   if (c == 'h') printHeader();
   else if (c == 'F' || c == 'N') {
     const bool want = c == 'F';
@@ -245,6 +307,7 @@ static void setupWeb() {
 // ----------------------------------------------------------------
 void setup() {
   Serial.setTxBufferSize(4096);
+  Serial.setRxBufferSize(1024);      // satellite data comes in lines of up to 170 characters
   Serial.begin(921600);
   Serial.setTxTimeoutMs(1);          // not 0: the core's retry counter then wraps and it waits forever
   prefs.begin("apex", false);
@@ -275,6 +338,7 @@ void setup() {
   if (wifiOk) setupWeb();
   emit(wifiOk ? "# boot " APEX_FW " wifi=" APEX_SSID "\n" : "# ERROR wifi start failed\n");
   if (!pullups) emit("# WARN i2c has no external pull-ups, running slowly\n");
+  imuName = Imu::begin();
   setupGps();
   printHeader();
   statMs = millis();
@@ -283,6 +347,7 @@ void setup() {
 void loop() {
   const uint32_t t0 = micros(), now = millis();
   while (Serial.available()) onCmd((char)Serial.read());
+  Imu::poll(imuLine);
   pollGps(now);
   if (wifiOk) {
     WifiHost::poll(onCmd);
@@ -291,7 +356,7 @@ void loop() {
   }
   if (now - statMs >= 1000) {
     statMs += 1000;
-    snprintf(line, sizeof(line), "# stat gps_hz=%lu loop_max_us=%lu\n", (unsigned long)statGps, (unsigned long)statLoopUs);
+    snprintf(line, sizeof(line), "# stat gps_hz=%lu imu_hz=%lu imu_lost=%lu loop_max_us=%lu\n", (unsigned long)statGps, (unsigned long)Imu::takeCount(), (unsigned long)Imu::takeLost(), (unsigned long)statLoopUs);
     emit(line);
     WifiHost::statLine(line, sizeof(line));
     emit(line);
