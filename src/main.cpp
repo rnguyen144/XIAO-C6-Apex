@@ -320,7 +320,7 @@ static void pollCam(uint32_t now) {
   // so that it knows this board is there
   if (now - camPingMs >= 1000) {
     camPingMs = now;
-    if (WifiHost::guest()) sendCam(IPAddress(APEX_CAM_IP), APEX_CAM_PORT, "p", 1);
+    if (WifiHost::guest()) { if (WiFi.status() == WL_CONNECTED) sendCam(IPAddress(APEX_CAM_IP), APEX_CAM_PORT, "p", 1); }
     else if (camPort && now - camMs < 10000) sendCam(camIp, camPort, "p", 1);
   }
 }
