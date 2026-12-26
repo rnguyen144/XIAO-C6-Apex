@@ -3,6 +3,7 @@
 #include "wifi_host.h"
 
 #include <Arduino.h>
+#include <Preferences.h>
 #include <WiFi.h>
 #include <errno.h>
 #include <esp_wifi.h>
@@ -49,14 +50,62 @@ static void closeClient() {
   reqLen = inLen = pendingLen = len = 0;
 }
 
-bool begin() {
+// ---- the network: ours, or the camera board's
+static const uint32_t JOIN_MS = 15000;     // how long to look for the camera board's network before opening our own
+static Preferences role;
+static bool     saved = false, isGuest = false, wasUp = false, change = false, changeTo = false;
+static uint32_t lostMs = 0, tryMs = 0, changeMs = 0;
+static uint8_t  tries = 0;
+
+static void hostNet() {
+  if (isGuest) WiFi.disconnect();
+  isGuest = false;
   WiFi.mode(WIFI_AP);
   WiFi.setTxPower(APEX_TX_POWER);
   const IPAddress ip(APEX_IP);
-  WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0));
-  WiFi.softAP(APEX_SSID, APEX_PASS, APEX_CHANNEL, 0, 4);   // phone, OBD board, a PC
+  WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 77, 10));   // .2 belongs to the camera board
+  WiFi.softAP(APEX_SSID, APEX_PASS, APEX_CHANNEL, 0, 5);   // phone, OBD board, camera board, a PC
   WiFi.setTxPower(APEX_TX_POWER);  // softAP() can reset it
   esp_wifi_set_ps(WIFI_PS_NONE);
+}
+static void tryJoin() {
+  tryMs = millis();
+  WiFi.disconnect();
+  // the camera's own network can pull it to another channel, so every second try looks on all
+  if (tries++ % 2) WiFi.begin(APEX_SSID, APEX_PASS); else WiFi.begin(APEX_SSID, APEX_PASS, APEX_CHANNEL);
+  WiFi.setTxPower(APEX_TX_POWER);
+}
+static void guestNet() {
+  isGuest = true;
+  wasUp = false;
+  tries = 0;
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false);
+  WiFi.config(IPAddress(APEX_IP), IPAddress(APEX_CAM_IP), IPAddress(255, 255, 255, 0));
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  lostMs = millis();
+  tryJoin();
+}
+static void save(bool g) { if (g != saved) { saved = g; role.putBool("guest", g); } }
+bool guest() { return isGuest; }
+void changeRole(bool g, uint32_t inMs) { save(g); if (g != isGuest) { change = true; changeTo = g; changeMs = millis() + inMs; } }
+static void pollRole() {
+  const uint32_t now = millis();
+  if (change && (int32_t)(now - changeMs) >= 0) { change = false; closeClient(); if (changeTo) guestNet(); else hostNet(); return; }
+  if (!isGuest) return;
+  const bool up = WiFi.status() == WL_CONNECTED;
+  if (up) { wasUp = true; lostMs = now; return; }
+  if (wasUp) { wasUp = false; tries = 0; tryJoin(); }
+  if (now - lostMs > JOIN_MS) { closeClient(); save(false); hostNet(); }
+  else if (now - tryMs > 5000) tryJoin();
+}
+
+bool begin() {
+  WiFi.persistent(false);
+  role.begin("apexnet", false);
+  saved = role.getBool("guest", false);
+  if (saved) guestNet(); else hostNet();
 
   listenFd = socket(AF_INET, SOCK_STREAM, 0);
   int one = 1;
@@ -218,6 +267,7 @@ static void readFrames(void (*onCmd)(char)) {
 
 void poll(void (*onCmd)(char)) {
   if (listenFd < 0) return;
+  pollRole();
   int c = accept(listenFd, nullptr, nullptr);
   if (c >= 0) {  // a new client replaces the old one
     closeClient();
@@ -264,7 +314,7 @@ bool takeNewClient() {
 }
 
 void statLine(char* out, size_t n) {
-  snprintf(out, n, "# wifi stations=%u app=%d kBps=%lu drop_kBps=%lu\n", (unsigned)WiFi.softAPgetStationNum(),
+  snprintf(out, n, "# wifi role=%s stations=%u app=%d kBps=%lu drop_kBps=%lu\n", isGuest ? "guest" : "host", (unsigned)WiFi.softAPgetStationNum(),
            open_ ? 1 : 0, (unsigned long)(sentBytes / 1024), (unsigned long)(dropBytes / 1024));
   sentBytes = dropBytes = 0;
 }

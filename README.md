@@ -34,7 +34,7 @@ board's Wi-Fi, open http://192.168.77.1/ and send `.pio/build/xiao_c6/firmware.b
 ## Wi-Fi
 
 Network **Apex**, password **apextimer1** (`src/config.h`), WebSocket `ws://192.168.77.1:81/`.
-It uses channel 11 and address 192.168.77.1. The other boards use 192.168.4.1, and so do eero home routers. Anyone with the
+It uses channel 11 and address 192.168.77.1; .2 is kept for the camera board. The other boards use 192.168.4.1, and so do eero home routers. Anyone with the
 password can also update the firmware, so change it if that matters.
 
 ## Output
@@ -55,6 +55,10 @@ With an OBD board ([XIAO-C6-Apex-OBD](https://github.com/rnguyen144/XIAO-C6-Apex
     O,t_us,tx,request,answer
     # car fw=obd-1.0.0 state=ok bus=500/11 rate=46 items=6 cfg=ccbc1640 err=0 ecu=7E8
 
+With a camera board ([XIAO-C6-Apex-CAM](https://github.com/rnguyen144/XIAO-C6-Apex-CAM)) its state comes too, as `# cam ...`. For the live
+picture that board has to host the network itself. It then asks this one to join it (`yield`), and this board keeps its
+address, so nothing changes for the app and the OBD board. When that network is gone for 15 s, this board opens its own again.
+
 Without a fix the receiver runs at 2 Hz, which leaves it time to search; it goes to full rate after 2 s of steady fix.
 Meanwhile this line says what it hears (`*` = used; 35 to 50 dB-Hz is good, under 25 is too weak):
 
@@ -71,6 +75,7 @@ buildings or indoors the position can wander by many times that. The app holds t
 | `h` | Print the column names and settings |
 | `C` | Cold start: the receiver forgets everything and searches from nothing |
 | `X<text>` + newline | Passes the text on to the OBD board: `P...` its list of values, `Q...` a single question |
+| `V<n>,<command>` + newline | Passes a command on to the camera board: `on`, `rec1`, `rec0`... |
 | `U<hex>` + newline | One UBX-MGA message (orbit, time, place) for the receiver. Other messages are refused. Wait for `# aid ok= bad=` before the next |
 
 ### Comparing receiver settings

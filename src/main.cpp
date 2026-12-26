@@ -293,7 +293,44 @@ static void toCar(const char *s, size_t n) {
   car.endPacket();
 }
 
-// ---------------------------------------------------------------- commands: X... to the OBD board, h header, F fast, N normal, C cold start
+// ---------------------------------------------------------------- the camera board
+// Also UDP. Its lines go to the app, lines from the app that start with V go to it. When it wants to host the network,
+// for the live picture, it asks "yield" and this board joins it instead.
+static WiFiUDP cam;
+static IPAddress camIp;
+static uint16_t camPort = 0;
+static uint32_t camMs = 0, camPingMs = 0;
+static void sendCam(const IPAddress &ip, uint16_t port, const char *s, size_t n) { if (cam.beginPacket(ip, port)) { cam.write((const uint8_t *)s, n); cam.endPacket(); } }
+static void pollCam(uint32_t now) {
+  static char in[600];
+  for (int k = 0; k < 4 && cam.parsePacket() > 0; k++) {
+    const int n = cam.read(in, sizeof(in) - 2);
+    if (n < 6 || strncmp(in, "# cam", 5)) continue;
+    in[n] = 0;
+    in[strcspn(in, "\r\n")] = 0;
+    camIp = cam.remoteIP(); camPort = cam.remotePort(); camMs = now;
+    if (!strcmp(in, "# cam yield")) {
+      for (int i = 0; i < 3; i++) sendCam(camIp, camPort, "yield", 5);
+      WifiHost::changeRole(true, 300);
+      continue;
+    }
+    strcat(in, "\n");
+    emit(in);
+  }
+  // so that it knows this board is there
+  if (now - camPingMs >= 1000) {
+    camPingMs = now;
+    if (WifiHost::guest()) sendCam(IPAddress(APEX_CAM_IP), APEX_CAM_PORT, "p", 1);
+    else if (camPort && now - camMs < 10000) sendCam(camIp, camPort, "p", 1);
+  }
+}
+static void toCam(const char *s, size_t n) {
+  if (!camPort || millis() - camMs > 6000) { emit("# cam none\n"); return; }
+  sendCam(camIp, camPort, s, n);
+  if (n > 6 && !strncmp(s + n - 6, ",host0", 6) && WifiHost::guest()) { sendCam(camIp, camPort, s, n); WifiHost::changeRole(false, 400); }
+}
+
+// ---------------------------------------------------------------- commands: X... to the OBD board, V... to the camera board, h header, F fast, N normal, C cold start
 static void onCmd(char c) {
   static char hex[224];
   static int nHex = -1;                       // -1: not inside a "U" line
@@ -315,6 +352,17 @@ static void onCmd(char c) {
     return;
   }
   if (c == 'X') { nX = 0; xMs = millis(); return; }
+  static char vs[100];
+  static int nV = -1;                         // -1: not inside a "V" line
+  static uint32_t vMs = 0;
+  if (nV >= 0 && millis() - vMs > 2000) nV = -1;
+  if (nV >= 0) {
+    vMs = millis();
+    if (c == '\n') { if (nV < (int)sizeof(vs)) toCam(vs, nV); nV = -1; }
+    else if (nV < (int)sizeof(vs)) vs[nV++] = c;
+    return;
+  }
+  if (c == 'V') { nV = 0; vMs = millis(); return; }
 #ifdef APEX_LAB
   // "K<key hex>=<value>\n" changes any receiver setting (RAM only), for comparing settings at the desk
   static char lab[40];
@@ -407,7 +455,7 @@ void setup() {
   Wire.setTimeOut(20);
 
   wifiOk = WifiHost::begin();
-  if (wifiOk) { setupWeb(); car.begin(APEX_CAR_PORT); }
+  if (wifiOk) { setupWeb(); car.begin(APEX_CAR_PORT); cam.begin(APEX_CAM_PORT); }
   emit(wifiOk ? "# boot " APEX_FW " wifi=" APEX_SSID "\n" : "# ERROR wifi start failed\n");
   if (!pullups) emit("# WARN i2c has no external pull-ups, running slowly\n");
   imuName = Imu::begin();
@@ -426,6 +474,7 @@ void loop() {
     if (WifiHost::takeNewClient()) printHeader();
     web.handleClient();
     pollCar();
+    pollCam(now);
   }
   if (now - statMs >= 1000) {
     statMs += 1000;
