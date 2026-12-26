@@ -17,6 +17,7 @@
 #include <SparkFun_u-blox_GNSS_v3.h>
 #include <Update.h>
 #include <WebServer.h>
+#include <WiFi.h>
 #include <WiFiUdp.h>
 #include <Wire.h>
 
