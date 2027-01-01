@@ -29,7 +29,10 @@ With 4.7 kΩ pull-ups on SDA and SCL the bus runs at 400 kHz. Without them it ru
     pio device monitor
 
 The first flash is over USB. If the board doesn't show up: hold BOOT, tap RESET, release BOOT. After that you can join the
-board's Wi-Fi, open http://192.168.77.1/ and send `.pio/build/xiao_c6/firmware.bin`.
+board's Wi-Fi and update it from the Apex app (Setup, Firmware), or open http://192.168.77.1/ and send `.pio/build/xiao_c6/firmware.bin`.
+
+A file for another kind of board is refused. New firmware counts as good after 15 s with its Wi-Fi up; if it crashes or loses power
+before that, the next start brings the old one back. `id=` in the `# cfg` line is the end of the serial number and tells boards apart.
 
 ## Wi-Fi
 

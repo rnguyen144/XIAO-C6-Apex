@@ -15,14 +15,13 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <SparkFun_u-blox_GNSS_v3.h>
-#include <Update.h>
-#include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <Wire.h>
 
 #include "config.h"
 #include "imu.h"
+#include "over_air.h"
 #include "wifi_host.h"
 
 static const uint8_t  PIN_SDA = 22, PIN_SCL = 23;
@@ -44,7 +43,6 @@ static const uint8_t GNSS_NORMAL[4] = {1, 0, 0, 1}, GNSS_FAST[4] = {0, 0, 0, 0};
 
 static SFE_UBLOX_GNSS gnss;
 static Preferences prefs;
-static WebServer web(80);
 static bool wifiOk = false, gpsOk = false, fast = true, searching = false;
 static uint8_t rateHz = HZ_FAST;
 static uint16_t i2cKhz = 100;
@@ -63,7 +61,7 @@ static void printHeader() {
   emit("#cols G,t_us,itow_ms,fix,sats,lat,lon,alt_m,speed_mps,heading_deg,vel_down_mps,hacc_m,vacc_m,sacc_mps,pdop,utc_ms,vel_north_mps,vel_east_mps,corrected\n");
   emit("#cols I,t_us,ax,ay,az,gx,gy,gz\n");
   emit("#cols O,t_us,tx,request,answer\n");
-  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d imu=%s\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching, imuName);
+  snprintf(line, sizeof(line), "# cfg fw=" APEX_FW " gps_hz=%u gnss=%s gps=%s i2c_khz=%u searching=%d imu=%s id=%s\n", rateHz, fast ? "gps_only" : "gps_galileo", gpsOk ? "ok" : "missing", i2cKhz, searching, imuName, OverAir::id());
   emit(line);
 }
 
@@ -397,34 +395,6 @@ static void onCmd(char c) {
   }
 }
 
-// ---------------------------------------------------------------- update over Wi-Fi: http://192.168.77.1/
-static const char PAGE[] =
-    "<!doctype html><meta name=viewport content='width=device-width'><title>Apex</title>"
-    "<body style='font-family:sans-serif;max-width:420px;margin:40px auto;padding:0 16px'>"
-    "<h2>Apex GPS timer</h2><p>Firmware " APEX_FW "</p><form method=post action=/update enctype=multipart/form-data>"
-    "<input type=file name=f accept=.bin required><p><button>Install update</button></form>"
-    "<p>Choose firmware.bin and keep the power on until it says done.";
-static bool updStarted = false, updOk = false;
-
-static void setupWeb() {
-  web.on("/", HTTP_GET, [] { web.send(200, "text/html", PAGE); });
-  web.on("/update", HTTP_POST,
-    [] {
-      web.sendHeader("Connection", "close");
-      if (updOk) { web.send(200, "text/plain", "Done. The board is restarting."); delay(500); ESP.restart(); }
-      else web.send(500, "text/plain", String("Update failed: ") + (updStarted ? Update.errorString() : "no file") + ". The old firmware is still in place.");
-      updStarted = false;
-    },
-    [] {
-      HTTPUpload &u = web.upload();
-      if (u.status == UPLOAD_FILE_START) { updOk = false; updStarted = true; Update.begin(UPDATE_SIZE_UNKNOWN); }
-      else if (u.status == UPLOAD_FILE_WRITE) { if (Update.isRunning()) Update.write(u.buf, u.currentSize); }
-      else if (u.status == UPLOAD_FILE_END) updOk = Update.isRunning() && Update.end(true);
-      else if (u.status == UPLOAD_FILE_ABORTED) Update.abort();
-    });
-  web.begin();
-}
-
 // ----------------------------------------------------------------
 void setup() {
   Serial.setTxBufferSize(4096);
@@ -456,7 +426,7 @@ void setup() {
   Wire.setTimeOut(20);
 
   wifiOk = WifiHost::begin();
-  if (wifiOk) { setupWeb(); car.begin(APEX_CAR_PORT); cam.begin(APEX_CAM_PORT); }
+  if (wifiOk) { OverAir::begin("Apex GPS timer", APEX_FW, "# boot apex-", nullptr); car.begin(APEX_CAR_PORT); cam.begin(APEX_CAM_PORT); }
   emit(wifiOk ? "# boot " APEX_FW " wifi=" APEX_SSID "\n" : "# ERROR wifi start failed\n");
   if (!pullups) emit("# WARN i2c has no external pull-ups, running slowly\n");
   imuName = Imu::begin();
@@ -473,7 +443,8 @@ void loop() {
   if (wifiOk) {
     WifiHost::poll(onCmd);
     if (WifiHost::takeNewClient()) printHeader();
-    web.handleClient();
+    OverAir::poll();
+    if (now > 15000) OverAir::working();
     pollCar();
     pollCam(now);
   }
